@@ -16,7 +16,7 @@ use Template::Exception;
 use FindBin;
 use lib "$FindBin::RealBin/lib";   # Local::
 use RdKw::WwW::GenGenLib 0.0002 qw(
-	read_deps load_state
+	read_deps load_vars load_opts
 	norm_deps subs_deps uproot );
 use RdKw::WwW::GenLib 0.0203 qw( locate );
 use RdKw::WwW::GenGenLib::Template::Provider;
@@ -60,7 +60,10 @@ sub LOG {
 # Load configuration parameters and build options, so
 # we can expose them to the template.
 #
-my ($D, $O) = @{+{ load_state(defined $o{B} ? $o{B} : '.') }}{qw( config option )};
+my ($D, $O) = map {
+	no strict 'refs';
+	+{ &{"load_$_"}(defined $o{B} ? $o{B} : '.') };
+} qw( vars opts );
 if ($o{d}) {
 	local $Data::Dumper::Varname = "D";
 	LOG "YOUR defs!\n";
