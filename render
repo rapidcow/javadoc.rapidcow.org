@@ -110,8 +110,8 @@ my %V = (
 	# http(s), a path naming a directory is spelled out as its index.html
 	# (so that the links also work from file://).
 	locate => sub {
-		my $where = locate($O, $target, @_);
-		if ($O->{base_url} !~ m{^https?://}i) {
+		my $where = locate(@{$O}{'www/site_url', 'www/base_url'}, $target, @_);
+		if ($O->{'www/base_url'} !~ m{^https?://}i) {
 			$where .= 'index.html' if !length($where)
 				|| $where =~ m{/$};
 		}
