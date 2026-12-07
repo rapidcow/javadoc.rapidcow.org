@@ -1,7 +1,6 @@
 MY/
 site/
 tmp-*
-Makefile
 build.ninja
 .ninja_log
 .ok
@@ -19,3 +18,9 @@ build.ninja
 *.orig
 *.rej
 /render.new
+
+# redo
+all
+clean
+*.do
+.redo/

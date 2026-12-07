@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
 # HAVE: render
-# NEED: ${B}/MY/option.mk
+# JUST: ${B}/MY/option.mk
 
 use 5.006;
 use strict;
