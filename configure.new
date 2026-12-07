@@ -177,8 +177,8 @@ our %Dd = (
 	e => ".ok",
 );
 our %Od = (
-	"www/base_url" => "/",
-	"www/site_url" => "https://javadoc.rapidcow.org/",
+	base_url => "/",
+	site_url => "https://javadoc.rapidcow.org/",
 );
 our %DK = ();
 our %OK = ();
