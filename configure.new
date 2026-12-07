@@ -14,18 +14,48 @@ use Cwd qw( getcwd abs_path );
 use Encode ();
 use File::Basename qw( basename );
 use File::Spec;
-use FindBin;
 use Getopt::Long qw( GetOptions );
 
-# siteconf 0.03 does not support Unicode-less
-# GenGenLib.pm, so this is a hard requirement.
-use RdKw::WwW::GenGenLib 0.0100 qw( read_make write_make );
+sub status { $! = 0; $? = shift; @_; }
 
-# Initialize locale and gettext.
+# Bootstrap code.
+our @CORE;
+BEGIN {
+	@CORE = (
+		[ "RdKw::I18N::CodeSets" => '0' ],
+		[ "RdKw::L10N::TextDomain" => '0' ],
+		[ "RdKw::WwW::GenGenLib" => '0.0100' ],
+	);
+	my @bad;
+	foreach my $core (@CORE) {
+		my ($module, $min) = @$core;
+		(my $file = "$module.pm") =~ s!::!/!g;
+		unless (eval { require $file; 1; }) {
+			# A module that lacks a module of its own fails
+			# with the name of that module on the first line.
+			push @bad, ($@ =~ /\ACan't locate \Q$file\E in \@INC/)
+				? sprintf("missing module %s", $module)
+				: sprintf("failed to load %s: %s",
+					$module, ($@ =~ /\A(.*)/));
+			next;
+		}
+		unless (!$min || eval { $module->VERSION($min); 1; }) {
+			push @bad, sprintf "%s: version %s required (this is %s)",
+				$module, $min,
+				defined $module->VERSION ? $module->VERSION : '?';
+		}
+	}
+	if (@bad) {
+		foreach (@bad) { s/^/E: /gm; print STDERR "$_\n"; }
+		die status 0, "E: Core modules missing; cannot continue.\n";
+	}
+}
+
 use RdKw::I18N::CodeSets ();
 use RdKw::L10N::TextDomain ':module' => 'RdKw::WwW::SiteConf::L10N';
+use RdKw::WwW::GenGenLib 0.01_00 qw( lock_mdir parse_opts read_make save_mdir );
 
-my ($cs, $me, $offset, $prog);
+my ($cs, $me, $offset);
 
 BEGIN {
 	$cs = RdKw::I18N::CodeSets->locale;
@@ -36,7 +66,10 @@ BEGIN {
 	$cs->initstd( stderr => Encode::FB_PERLQQ() );
 }
 
-$prog = basename($cs->un_argv($0, { check => Encode::FB_PERLQQ() }));
+my $prog = basename($cs->un_argv($0, { check => Encode::FB_PERLQQ() }));
+
+# Exit status.
+my $estat = 0;
 
 # Module requirements: [ module, minimum version ]
 our @NEED;
@@ -46,18 +79,20 @@ BEGIN {
 		[ "RdKw::WwW::GenLib", "0.03" ],
 		[ "Template", 0 ],
 		[ "Template::Toolkit", "3.102" ],
+
 	);
 }
 
 # The `web' preset: Template Toolkit static site generator.
 #
-# The render script requires Template and GenLib for locate
-# and file2uri (pin GenLib=0.0203 for the old buggy location
-# as the Unicode file name).  At configure-time, parse_base
-# from GenLib is required for validating and initializing
-# site_url and base_url.
+# The render script requires Template and GenLib for locate,
+# file2uri and uri2file.  At configure-time, parse_base from
+# GenLib is required for validating and initializing the
+# options www.site_url and www.base_url, or those that
+# `siteconf -i -Sopt.site_url=NAME -Sopt.base_url=NAME'
+# name.
 #
-# USE: RdKw::WwW::GenLib=0.0300
+# USE: RdKw::WwW::GenLib=0.03_00
 # USE: Template
 #
 # These dependencies are hints for `siteconf -i'.  You may
@@ -69,11 +104,11 @@ BEGIN {
 sub preset_finish
 {
 	my ($D, $O) = @_;
-	isnull($O->{base_url}) and $O->{base_url} = '/';
-	isnull($O->{site_url})
-		and die $cs->tagmsg(E => $cs->diag(__(
-		"missing %q option"), 'site_url'));
-	eval { RdKw::WwW::GenLib::parse_base($O); 1 }
+	my ($site_url, $base_url) = qw( www/site_url www/base_url );
+	defined $O->{$site_url}
+		or die status 0, $cs->tagmsg(E => $cs->diag(__(
+		"missing %q option"), do { (my $n = $site_url) =~ tr|/|.|; $n; }));
+	eval { RdKw::WwW::GenLib::parse_base(@$O{$site_url, $base_url}); 1; }
 		or die $cs->tagmsg(E => $@);
 }
 
@@ -82,28 +117,34 @@ BEGIN {
 	foreach my $need (@NEED) {
 		my ($module, $min) = @$need;
 		(my $file = "$module.pm") =~ s!::!/!g;
-		unless (eval { require $file; 1 }) {
-			push @bad, $cs->diag(__("missing %s"), $module);
+		unless (eval { require $file; 1; }) {
+			# A module that lacks a module of its own fails
+			# with the name of that module on the first line.
+			push @bad, ($@ =~ /\ACan't locate \Q$file\E in \@INC/)
+				? $cs->diag(__("missing module %s"), $module)
+				: $cs->diag(__("failed to load %s: %s"),
+					$module, ($@ =~ /\A(.*)/));
 			next;
 		}
-		unless (!$min || eval { $module->VERSION($min); 1 }) {
-			push @bad, $cs->diag(__("%s: version %s required (this is %s)"),
+		unless (!$min || eval { $module->VERSION($min); 1; }) {
+			push @bad, $cs->diag(
+				__("%s: version %s required (this is %s)"),
 				$module, $min,
 				defined $module->VERSION ? $module->VERSION : '?');
 		}
 	}
 	if (@bad) {
-		print STDERR $cs->tagmsg(E => $_) for @bad;
+		print STDERR $cs->tagmsg(E => $_) foreach @bad;
 		my $count = @bad;
-		die $cs->tagmsg(E => $cs->diag(__n(
+		die status 0, $cs->tagmsg(E => $cs->diag(__n(
 			"%d module missing.  Looks like you got some work to do...",
 			"%d modules missing.  Looks like you got some work to do...",
 			$count), $count));
 	}
 }
 
-sub to_fs { $cs->to_fs(@_, { prog => $prog }) }
-sub un_fs { $cs->un_fs(@_, { prog => $prog }) }
+sub to_fs { $cs->to_fs(@_, { prog => $prog }); }
+sub un_fs { $cs->un_fs(@_, { prog => $prog }); }
 
 # Quotes for POSIX shell (/bin/sh).
 # Ported from SiteConf.pm.
@@ -117,16 +158,13 @@ sub shell_quote
 	"'$s'";
 }
 
-# This defines the notion of "null string", so
-# defaults can work like ${var:-${var_default}}.
-sub isnull
-{
-	!(defined $_[0]) || !(length $_[0]);
-}
-
 # Defaults set by `siteconf -i' for:
-#   %D  definitions, mostly of filesystem routing
+#   %D  definitions, mostly of filesystem routing,
+#       but they may also be path to executables.
 #   %O  options, which alter the state of the build
+# and their sidecar maps, %Dk and %Ok, which define
+# a subset of files that should be spewed to a file
+# in ${B}/MY/var and ${B}/MY/opt (see save_mdir).
 our %Dd = (
 	A => ".",
 	B => ".",
@@ -134,8 +172,7 @@ our %Dd = (
 	R => "Makefile.in",
 	a => "html",
 	b => "site",
-	c => "site",
-	clean => "clean",
+	c => "temp",
 	data => "data",
 	e => ".ok",
 );
@@ -143,30 +180,32 @@ our %Od = (
 	base_url => "/",
 	site_url => "https://javadoc.rapidcow.org/",
 );
+our %DK = ();
+our %OK = ();
 
 # Help text: [ flag, description, default ]
-# The default is deferred in a lambda for some reason.
-our @VARHELP = (
-	[ '-DA', N__('Project root, seen from current directory'), sub { $Dd{A} } ],
-	[ '-DB', N__('Build directory, seen from the source tree'), sub { $Dd{B} } ],
-	[ '-Da', N__('Source directory, seen from the source tree'), sub { $Dd{a} } ],
-	[ '-Db', N__('Target directory, seen from the build directory'), sub { $Dd{b} } ],
-	[ '-Dc', N__('Cache directory, seen from the build directory'),
-		sub { $Dd{c} ne $Dd{b} ? $Dd{c} : '-Db' } ],
-	[ '-DR', N__('Transformation rules, from current directory'), sub { $Dd{R} } ],
-	[ '-DF', N__('Manifest, from current directory'), sub { $Dd{F} } ],
-	[ '-De', N__('Directory marker'), sub { $Dd{e} } ],
-	[ '-Dclean', N__('Clean rule template'), sub { $Dd{clean} } ],
-	[ "-Ddata", "", sub { $Dd{data} } ],
+# The default may be a plain scalar or a lambda that
+# returns the format parameters passed to $cs->diag.
+our @DHELP = (
+	[ '-DA', N__('Project root, seen from current directory'), $Dd{A} ],
+	[ '-DB', N__('Build directory, seen from the source tree'), $Dd{B} ],
+	[ '-Da', N__('Source directory, seen from the source tree'), $Dd{a} ],
+	[ '-Db', N__('Target directory, seen from the build directory'), $Dd{b} ],
+	[ '-Dc', N__('Cache directory, seen from the build directory'), $Dd{c} ],
+	[ '-DR', N__('Transformation rules, from current directory'), $Dd{R} ],
+	[ '-DF', N__('Manifest, from current directory'), $Dd{F} ],
+	[ '-De', N__('Directory marker'), $Dd{e} ],
+	[ "-Ddata", "", $Dd{data} ],
 );
-our @OPTHELP = (
-	[ "-Obase_url", N__("Host-relative base URL"), sub { $Od{base_url} } ],
-	[ "-Osite_url", N__("Absolute base URL"), sub { $Od{site_url} } ],
+our @OHELP = (
+	[ "-Obase_url", "", $Od{base_url} ],
+	[ "-Osite_url", "", $Od{site_url} ],
+	[ "-Owww.base_url", N__("Host-relative base URL"), $Od{"www/base_url"} ],
+	[ "-Owww.site_url", N__("Absolute base URL"), $Od{"www/site_url"} ],
 );
-our @FLAGHELP = (
-	[ '-C', N__("Code sets overrides (see I18N::CodeSets)") ],
+our @HELP = (
+	[ '-C', N__("Code set overrides (see I18N::CodeSets)") ],
 	[ '-h', N__('This help message'), undef, '--help, -?' ],
-	[ '--reset', N__('Clear all configuration at this point') ],
 	[ '-q', N__('Disable tips'), undef, '--quiet' ],
 );
 
@@ -175,77 +214,119 @@ sub section
 	my ($w, @row) = @_;
 	my $text = '';
 	for (@row) {
-		my ($syntax, $msgid, $default, $alias) = @$_;
+		my ($flag, $msgid, $default, $alias) = @$_;
 		my @line = split /\n/, length $msgid ? __($msgid) : '';
 		@line or @line = ('');
-		if ($default) {
+		if (defined $default) {
 			my $last = pop @line;
-			push @line, length $last
-				? $cs->diag(__("%s (default: %s)"), $last, $default->())
-				: $cs->diag(__("(default: %s)"), $default->());
+			my @value = ref($default) ? $default->() : ('%#Q', $default);
+			unless (@value) {
+				push @line, $last;
+			} else {
+				my $value = $cs->diag(@value);
+				push @line, length $last
+					? $cs->diag(__("%s (default: %s)"), $last, $value)
+					: $cs->diag(__("(default: %s)"), $value);
+			}
 		}
 		if (defined $alias) {
 			my $last = pop @line;
 			push @line, $cs->diag(__("%s (alias: %s)"), $last, $alias);
 		}
-		$text .= sprintf("  %-*s %s\n", $w, $syntax, shift @line);
+		my $first = shift @line;
+		$first = ' ' x 2 . $first if length($first);
+		$text .= sprintf("  %-*s%s\n", $w, $flag, $first); # XXX: $flag may be full-width!
 		$text .= ' ' x ($w + 3) . "$_\n" for @line;
 	}
-	$text =~ s/ +$//mg;
 	$text;
 }
 
 my $usage = do {
 	# Don't make it wider than 12 columns (including space).
 	# My screen isn't that wide; make it wider if yours is...
-	my $w = 11;
+	my $w = 8;
 	$cs->diag(__("usage: %s"), $cs->diag("%#q %s", $prog =>
-		  '[-C codeset ...] [-Dvar=val ...] [-Ovar=val ...] [--reset] [-hq]'))
+	'[-C spec ...] [-Dvar=val ...] [-Ovar=val ...] [-hq]'))
 	. "\n\n" . __("The following variables may be defined:") . "\n\n"
-	. section($w, @VARHELP)
-	. (@OPTHELP ? "\n" . __("Options with defaults:") . "\n\n" . section($w, @OPTHELP) : '')
+	. section($w, @DHELP)
+	. (@OHELP ? "\n" . __("Options with defaults:") . "\n\n" . section($w, @OHELP) : '')
 	. "\n" . __("Anything else you may -D or -O goes into MY/config.mk or MY/option.mk\n"
 		. "respectively, for the rulebook or for the files being transformed.") . "\n"
-	. "\n" . section($w, @FLAGHELP)
+	. "\n" . section($w, @HELP)
 	. "\n" . __("See also WwW::SiteConf::Configure.") . "\n";
 };
 
-# Parse key-value options (-Dname=val, -Oname=val).
-# Lone -Dname / -Oname is parsed as { name => undef }.
-sub setter
-{
-	my ($S, $H) = @_;
-	sub {
-		my ($k, $v) = split(/=/, $_[1], 2);
-		length $k or die $cs->tagmsg($prog =>
-			# HEY!  %s is the option, -D or -O.
-			$cs->diag(__("%s: empty name."), "-$S"));
-		$H->{$k} = $v;
-	};
-}
-
-my (%D, %O, $reset, $shutup);
+# -D and -O are recorded in order so we can parse them through
+# two passes: once to find ${A} and ${B}, and once more to load
+# the previous configuration saved in ${B}/MY.
+my (@defs, $shutup);
 @ARGV = $cs->un_argv(@ARGV, { start => 1 + $offset, prog => $prog });
 Getopt::Long::Configure(qw( bundling no_ignore_case ));
 GetOptions(
-	'h|help|?' => sub { print $usage; exit 0 },
-	'reset'    => sub { %D = (); %O = (); $reset = 1 },
+	'h|help|?' => sub { print $usage; exit 0; },
 	'q|quiet'  => \$shutup,
-	'D=s'      => setter(D => \%D),
-	'O=s'      => setter(O => \%O),
+	'D:s'      => sub { push @defs, [ D => $_[1] ]; },
+	'O:s'      => sub { push @defs, [ O => $_[1] ]; },
 	# Reject misplaced -C arguments
-	'C:s' => sub { die $cs->diag("%#q: %s\n", $prog, __("too late to -C now.")); })
-	or die +( split(/(?<=\n)\n/m, $usage) )[0];
-@ARGV and die $cs->diag("%#q: %s\n", $prog, __("too many arguments"));
+	'C:s' => sub { die status 0, $cs->diag("%#q: %s\n", $prog, __("too late to -C now.")); })
+	or die status 0, +( split(/(?<=\n)\n/m, $usage) )[0];
+@ARGV and die status 0, $cs->diag("%#q: %s\n", $prog, __("too many arguments"));
+
+# Apply the -D (or -O) arguments, in order, to the map
+# $H and its sidecar map $Hk, with the defaults $Hd and
+# $HK.  $spec records the command-line options.
+sub replay
+{
+	my ($class, $H, $Hk, $Hd, $HK, $spec) = @_;
+	my @reset = (0, 0);
+	foreach (@defs) {
+		my ($k, $arg) = @$_;
+		$k eq $class or next;
+		my ($key, $car, $aka) = parse_opts($H, $Hk, $arg,
+			$class, $Hd, $HK, $spec ? (spec => $spec) : (),
+			prog => 'E');
+		# The empty name is the root of all names.  Without
+		# modifiers ($car undefined), it resets the values;
+		# with `~' ($car == -1), it resets the sidecars.
+		if ($key eq '') {
+			$reset[0] = 1 unless defined($car) || defined($aka);
+			$reset[1] = 1 if defined($car) && $car < 0;
+		}
+	}
+	@reset;
+}
+
+# Ensure that core variables are never empty.
+sub check_core
+{
+	my ($D, $name) = @_;
+	defined $D->{$name} && length $D->{$name}
+		or die status 0, $cs->tagmsg(E => $cs->diag(__(
+		'${%s} may not be empty.'), $name));
+	$D->{$name};
+}
 
 # Store the starting directory: for the
 # `siteconf -g' hint after configuring.
 my $start = un_fs(getcwd());
 
-# Find the source tree, which is where ${A} says it is,
-# observed from the starting directory (not necessarily
-# relative to the base directory of this script).
-my $A = isnull($D{A}) ? $Dd{A} : $D{A};
+# The first pass: ${A} and ${B} come from the command line and the
+# defaults alone.  What MY/config.mk saves for them is never read.
+my ($A, $B);
+my ($D_reset, $Dk_reset, $O_reset, $Ok_reset);
+{
+	my (%D, %Dk, %O, %Ok);
+	%D = %Dd;
+	%O = %Od;
+	($D_reset, $Dk_reset) = replay(D => \%D, \%Dk, \%Dd, \%DK);
+	($O_reset, $Ok_reset) = replay(O => \%O, \%Ok, \%Od, \%OK);
+	$A = check_core(\%D, 'A');
+	$B = check_core(\%D, 'B');
+}
+
+# Find the source tree at ${A}, observed from the starting
+# directory (not necessarily relative to the base directory
+# of this script).
 my $Adir = abs_path(to_fs(File::Spec->rel2abs($A, $start)));
 defined $Adir or die $cs->tagmsg(E => $cs->diag(__(
 	'cannot find ${A} (aka %q): %m'), $A));
@@ -254,91 +335,113 @@ chdir to_fs($Adir) or die $cs->tagmsg(E => $cs->diag(__(
 	'cannot chdir to ${A} (aka %q): %m'), $Adir));
 
 # ${B} is the build directory, seen from the source tree,
-# like `cmake -B'.  Determine it now from the command-line
-# or the configured defaults so we know where MY/*.mk are.
-# Like ${A}, we assume this path already exists.
-my $B = isnull($D{B}) ? $Dd{B} : $D{B};
+# like `cmake -B'.  Like ${A}, we assume this path already exists.
 chdir to_fs($B) or die $cs->tagmsg(E => $cs->diag(__(
 	'cannot chdir to ${B} (aka %q): %m'), $B));
 my $Bdir = un_fs(getcwd());
 
-# Configs and options inherit from ${B}/MY/*.mk UNLESS
-# they have been --reset at least once, in which case
-# the %D and %O now are fine and don't require merging.
-unless ($reset) {
-	my %Dc = %D;
-	my %Oc = %O;
-	%D = -f "MY/config.mk" && -r _ ? read_make("MY/config.mk", prog => $prog) : ();
-	# A ${c} that is read the same as ${b} is
-	# considered to be ``sticky'' and follows
-	# ${b} unless explicitly overridden via -Dc.
-	$D{c} = $Dc{b} if !exists $Dc{c} && exists $Dc{b}
-		&& !isnull($D{c}) && !isnull($D{b}) && $D{c} eq $D{b};
-	%O = -f "MY/option.mk" && -r _ ? read_make("MY/option.mk", prog => $prog) : ();
-	@D{keys %Dc} = values %Dc;
-	@O{keys %Oc} = values %Oc;
+# Hold the locks of MY/var and MY/opt from before the old state is
+# read until save_mdir has written the new state.
+-d 'MY' or mkdir 'MY' or die $cs->tagmsg(E => $cs->diag(__(
+	"cannot mkdir %q: %m"), 'MY'));
+my %lock = map { $_ => lock_mdir("MY/$_", prog => $prog) } qw( var opt );
+
+# The second pass, on what ${B}/MY has saved: or, the first time,
+# on the defaults.  A saved sidecar map is authoritative, and the
+# defaults of this script apply only where it is entirely absent.
+my (%d, %o, %D, %O, %dk, %ok, %Dk, %Ok);
+unless (!-f "MY/config.mk" || $D_reset) {
+	%D = %d = read_make("MY/config.mk", prog => $prog);
+} else {
+	%D = %Dd;
 }
+unless (!-f "MY/option.mk" || $O_reset) {
+	%O = %o = read_make("MY/option.mk", prog => $prog);
+} else {
+	%O = %Od;
+}
+
+unless (!-f "MY/config.km" || $Dk_reset) {
+	%Dk = %dk = read_make("MY/config.km", prog => $prog);
+} else {
+	%Dk = %DK;
+}
+unless (!-f "MY/option.km" || $Ok_reset) {
+	%Ok = %ok = read_make("MY/option.km", prog => $prog);
+} else {
+	%Ok = %OK;
+}
+
+# Absent keys in %D and %O inherit from our defaults.
+foreach ([ \%D, \%Dd ], [ \%O, \%Od ]) {
+	my ($H, $Hd) = @$_;
+	foreach (keys %$Hd) {
+		exists $H->{$_} or $H->{$_} = $Hd->{$_};
+	}
+}
+replay(D => \%D, \%Dk, \%Dd, \%DK);
+replay(O => \%O, \%Ok, \%Od, \%OK);
 
 # Set base paths according to our knowledge.
 #   ${A}  the source tree, seen from the build dir (`.' in-tree)
 #   ${B}  the build dir, seen from the source tree (`.' in-tree)
-# An absolute ${A} or ${B} is spelled as it was given.
+# An absolute ${A} or ${B} retains its configured form.
 $D{B} = $B;
-$D{A} = File::Spec->file_name_is_absolute($A) ? $A
-	: File::Spec->abs2rel($Adir, $Bdir);
+$D{A} = File::Spec->file_name_is_absolute($A)
+	? $A : File::Spec->abs2rel($Adir, $Bdir);
 
-# Set other paths and other variables.
-foreach my $k (keys %Dd) {
-	next if $k eq 'c';
-	$D{$k} = $Dd{$k} if isnull($D{$k});
+# Validate the current state: core first, then preset.
+foreach (qw( a b c R F e )) {
+	check_core(\%D, $_);
 }
-foreach my $k (keys %Od) {
-	$O{$k} = $Od{$k} if isnull($O{$k});
+foreach (qw( a b c R F )) {
+	$D{$_} =~ s{(?<!\A)/+$}{};
 }
-
-# If there is a preset, validate our state there.
+# We create rules under ${b} and ${c}, one parent at a time; that walk
+# ends at `.', so they must be relative.  (${a}, on the other hand, is
+# free to be absolute for foreign source files.)
+foreach (qw( b c )) {
+	File::Spec->file_name_is_absolute($D{$_})
+		and die status 0, $cs->tagmsg(E => $cs->diag(__(
+		'${%s} prefix must be a relative path.'), $_));
+}
+$D{e} =~ m!/! and die status 0, $cs->tagmsg(E => $cs->diag(__(
+	'${%s} may not contain a directory component.'), 'e'));
 preset_finish(\%D, \%O) if defined &preset_finish;
 
-foreach my $k (qw( a b R F )) {
-	$D{$k} =~ s!/+$!!;
-	length $D{$k} or die $cs->tagmsg(E => $cs->diag(__(
-		'${%s} may not be empty.'), $k));
-}
-# ${b} is a directory we create rules under, one parent at a time;
-# that walk ends at `.', so it must be relative.  (${a}, on the
-# other hand, is free to be absolute for foreign source files.)
-File::Spec->file_name_is_absolute($D{b})
-	and die $cs->tagmsg(E => $cs->diag(__(
-	'${%s} prefix must be a relative path.'), 'b'));
-# ${c}, the cache: defaults to -Dc from the command-line, or
-# else -Sc (but *only* if it differs from -Sb), or else ${b}.
-# It is always defined since 0.02_01, though it is opt-in.
-isnull($D{c}) and $D{c} = !isnull($Dd{c}) && $Dd{c} ne $Dd{b} ? $Dd{c} : $D{b};
-$D{c} =~ s!/+$!!;
-length $D{c} or die $cs->tagmsg(E => $cs->diag(__(
-	'${%s} may not be empty.'), 'c'));
-# We also create rules under ${c}, so it must be relative too.
-File::Spec->file_name_is_absolute($D{c})
-	and die $cs->tagmsg(E => $cs->diag(__(
-	'${%s} prefix must be a relative path.'), 'c'));
-$D{e} =~ m!/! and $cs->tagmsg(E => $cs->diag(__(
-	'${%s} may not contain a slash.'), 'e'));
-
--d 'MY' or mkdir 'MY' or die $cs->tagmsg(E => $cs->diag(__(
-	"cannot mkdir %q: %m"), 'MY'));
-foreach my $f ([ config => \%D ], [ option => \%O ]) {
-	my ($name, $H) = @$f;
-	my $what = write_make("MY/$name.mk", $H, prog => $prog);
-	$what and print STDERR $cs->diag(
-		$what > 1 ? __("Writing %#q") : __("Updating %#q"),
-		"MY/$name.mk"), "\n" unless $shutup;
+foreach (
+	[ config => 'var', \%d, \%dk, \%D, \%Dk ],
+	[ option => 'opt', \%o, \%ok, \%O, \%Ok ],
+) {
+	my ($name, $dir, $h, $hk, $H, $Hk) = @$_;
+	my $report = sub {
+		my ($path, $res) = @_;
+		$res or return;
+		print STDERR $cs->diag(
+			$res < 0 ? __("Removing %#q")
+			: $res > 1 ? __("Writing %#q")
+			: __("Updating %#q"),
+			$path), "\n" unless $shutup;
+	};
+	# save_mdir writes the sidecar map only if it has something, and
+	# removes it otherwise.
+	my @res = save_mdir("MY/$dir", "MY/$name", $h, $hk, $H, $Hk,
+		prog => $prog, lock => $lock{$dir},
+		report => sub {
+			my ($rel, $res) = @_;
+			# The directory itself is reported as `/'.
+			(my $path = "MY/$dir/$rel") =~ s!//\z!/!;
+			$report->($path, $res);
+		});
+	$report->("MY/$name.mk", $res[0]);
+	$report->("MY/$name.km", $res[1]);
 }
 
 # Compute $B for `siteconf -g', as seen from the starting directory
 # (not from the source tree, which is where $D{B} is seen from);
-# an absolute one is spelled as it was given, like in config.mk.
-my $Brel = File::Spec->file_name_is_absolute($B) ? $B
-	: File::Spec->abs2rel($Bdir, $start);
+# an absolute one retains its configured form, like in config.mk.
+my $Brel = File::Spec->file_name_is_absolute($B)
+	? $B : File::Spec->abs2rel($Bdir, $start);
 my $Bcmd = $Brel eq '.' ? '' : " -B " . shell_quote($Brel);
 unless ($shutup) {
 	print STDERR __("Done!"), "\n";
@@ -348,4 +451,4 @@ unless ($shutup) {
 		"siteconf -g$Bcmd"), "\n";
 }
 
-exit 0;
+exit $estat;
