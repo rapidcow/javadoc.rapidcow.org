@@ -1,5 +1,5 @@
---- configure.new	2026-12-07 14:01:15
-+++ configure	2026-12-07 14:01:35
+--- configure.new	2026-12-07 14:02:31
++++ configure	2026-12-07 14:02:32
 @@ -195,7 +195,7 @@
  	[ '-DR', N__('Transformation rules, from current directory'), $Dd{R} ],
  	[ '-DF', N__('Manifest, from current directory'), $Dd{F} ],
@@ -8,4 +8,4 @@
 +	[ "-Ddata", "Data directory", $Dd{data} ],
  );
  our @OHELP = (
- 	[ "-Obase_url", "", $Od{base_url} ],
+ 	[ "-Obase_url", N__("Host-relative base URL"), $Od{base_url} ],

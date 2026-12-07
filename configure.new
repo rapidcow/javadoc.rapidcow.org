@@ -2,7 +2,7 @@
 #
 # configure -- written by `siteconf -i' version 0.03_00.
 #
-# options: -Ddata=data -Obase_url=/ -Osite_url=https://javadoc.rapidcow.org/ -P web -MRdKw::WwW::GenLib=0.03 -MRdKw::WwW::GenGenLib::Template::Provider -MTemplate::Toolkit=3.102
+# options: -Ddata=data -Sopt.base_url=base_url -Sopt.site_url=site_url -Obase_url=/ -Osite_url=https://javadoc.rapidcow.org/ -P web -MRdKw::WwW::GenLib=0.03 -MRdKw::WwW::GenGenLib::Template::Provider -MTemplate::Toolkit=3.102
 #
 
 use utf8;
@@ -104,7 +104,7 @@ BEGIN {
 sub preset_finish
 {
 	my ($D, $O) = @_;
-	my ($site_url, $base_url) = qw( www/site_url www/base_url );
+	my ($site_url, $base_url) = qw( site_url base_url );
 	defined $O->{$site_url}
 		or die status 0, $cs->tagmsg(E => $cs->diag(__(
 		"missing %q option"), do { (my $n = $site_url) =~ tr|/|.|; $n; }));
@@ -198,10 +198,8 @@ our @DHELP = (
 	[ "-Ddata", "", $Dd{data} ],
 );
 our @OHELP = (
-	[ "-Obase_url", "", $Od{base_url} ],
-	[ "-Osite_url", "", $Od{site_url} ],
-	[ "-Owww.base_url", N__("Host-relative base URL"), $Od{"www/base_url"} ],
-	[ "-Owww.site_url", N__("Absolute base URL"), $Od{"www/site_url"} ],
+	[ "-Obase_url", N__("Host-relative base URL"), $Od{base_url} ],
+	[ "-Osite_url", N__("Absolute base URL"), $Od{site_url} ],
 );
 our @HELP = (
 	[ '-C', N__("Code set overrides (see I18N::CodeSets)") ],
